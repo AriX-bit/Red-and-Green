@@ -11,10 +11,11 @@
 body{margin:0;background:#130e1f;color:#f1ecff;font:500 16px "Chakra Petch",system-ui,sans-serif;text-align:center}
 main{max-width:440px;margin:auto;padding:12px}
 h1{margin:4px 0 10px}
-button,input{font:inherit;margin:4px;padding:10px 14px;border-radius:10px;border:2px solid #f1ecff;background:#261c3d;color:#f1ecff}
-button:disabled{opacity:.4}
+button,input{font:inherit;margin:4px;padding:10px 14px;border-radius:10px;border:2px solid #f1ecff;background:#261c3d;color:#f1ecff;cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
 ul{list-style:none;padding:0}
-li{background:#261c3d;border-radius:10px;padding:10px;margin:6px 0}
+li{background:#261c3d;border-radius:10px;padding:10px;margin:6px 0;display:flex;align-items:center;justify-content:center;gap:8px}
+li button{margin:0;padding:4px 8px;font-size:13px}
 .id{font-size:34px;font-weight:700;letter-spacing:4px;user-select:all}
 .r{color:#ff6b70}.g{color:#4cd98f}
 #scene{position:relative;height:340px;border-radius:18px;overflow:hidden;background:radial-gradient(ellipse at 50% 20%,#543b82,#150e24 70%)}
@@ -53,12 +54,14 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const PRE='redgreen-arix-';
 const ITEMS={drink:'🥤 Drink +1 life',glass:'🔍 See bullet',skip:'🔘 Pass turn'};
+const BOT_NAMES=['AriBot','Nova','Blaze','Echo'];
 const rnd=a=>a[Math.random()*a.length|0];
 const load=()=>[1,0,rnd([0,1]),rnd([0,1])].sort(()=>Math.random()-.5);
 const item=()=>rnd(Object.keys(ITEMS));
+const isBot=id=>String(id).startsWith('BOT-');
 let code;try{code=localStorage.getItem('rg-id')}catch{}
 if(!code){code=Math.random().toString(36).slice(2,8).toUpperCase();try{localStorage.setItem('rg-id',code)}catch{}}
-let peer,name='',host=null,conns={},S={p:[],g:null},found=null,peek=false,hidden=0,seen='';
+let peer,name='',host=null,conns={},S={p:[],g:null},found=null,peek=false,hidden=0,seen='',botTimer=null,botPeek={};
 
 const say=t=>$('status').textContent=t;
 const me=()=>({id:code,n:name});
@@ -68,7 +71,7 @@ const next=from=>{const a=S.g.ids,at=a.indexOf(from);for(let k=1;k<=a.length;k++
 const turn=()=>alive(S.g.turn)?S.g.turn:next(S.g.turn);
 const over=()=>S.g.ids.filter(alive).length<2;
 const idOf=c=>c.peer.slice(PRE.length);
-const cast=()=>{Object.values(conns).forEach(c=>c.send({t:'s',S}));view()};
+const cast=()=>{Object.values(conns).forEach(c=>c.send({t:'s',S}));view();scheduleBot()};
 
 function start(){
   say('Connecting…');
@@ -109,9 +112,78 @@ function find(q){
 }
 
 function leave(){
+  clearTimeout(botTimer);
   const old=host,guests=Object.values(conns);
-  host=null;conns={};S={p:[me()],g:null};peek=false;
+  host=null;conns={};S={p:[me()],g:null};peek=false;botPeek={};
   old?.close();guests.forEach(c=>c.close());view();
+}
+
+function addBot(){
+  if(host||S.p.length>=4)return;
+  const used=S.p.map(p=>p.n);
+  const bn=BOT_NAMES.find(n=>!used.includes(n))||`Bot${S.p.length}`;
+  const bid='BOT-'+Math.random().toString(36).slice(2,6).toUpperCase();
+  S.p.push({id:bid,n:bn,bot:true});
+  cast();
+}
+
+function removeBot(bid){
+  if(host)return;
+  S.p=S.p.filter(p=>p.id!==bid);
+  cast();
+}
+
+function scheduleBot(){
+  clearTimeout(botTimer);
+  if(host||!S.g||over())return;
+  const cur=turn();
+  if(!isBot(cur))return;
+  botTimer=setTimeout(()=>botMove(cur),1000);
+}
+
+function botMove(bid){
+  if(host||!S.g||over()||turn()!==bid)return;
+  const g=S.g,gun=g.guns[bid],inv=g.items[bid];
+  const red=gun.filter(Boolean).length,green=gun.length-red;
+  const foes=g.ids.filter(i=>i!==bid&&alive(i));
+
+  // 1. Heal if low on HP
+  const drinkIdx=inv.indexOf('drink');
+  if(g.hp[bid]<=3&&drinkIdx!==-1){
+    return apply(bid,{a:'use',x:drinkIdx});
+  }
+
+  // 2. Peek if chamber is mixed and bot hasn't peeked yet
+  const glassIdx=inv.indexOf('glass');
+  if(red>0&&green>0&&!botPeek[bid]&&glassIdx!==-1){
+    botPeek[bid]=true;
+    return apply(bid,{a:'use',x:glassIdx});
+  }
+
+  // 3. Decide based on peeked bullet (if known)
+  if(botPeek[bid]){
+    botPeek[bid]=false;
+    if(gun[0]===0){
+      return apply(bid,{a:'shoot',x:bid});
+    }else if(foes.length){
+      return apply(bid,{a:'shoot',x:rnd(foes)});
+    }
+  }
+
+  // 4. Optional skip when unsure and low HP
+  const skipIdx=inv.indexOf('skip');
+  if(red>green&&g.hp[bid]<=2&&skipIdx!==-1){
+    return apply(bid,{a:'use',x:skipIdx});
+  }
+
+  // 5. Shoot self if green is guaranteed or strictly more likely, else shoot a foe
+  if(green>red||green===gun.length){
+    apply(bid,{a:'shoot',x:bid});
+  }else if(foes.length){
+    apply(bid,{a:'shoot',x:rnd(foes)});
+  }else{
+    apply(bid,{a:'shoot',x:bid});
+  }
 }
 
 function apply(from,o){
@@ -121,7 +193,7 @@ function apply(from,o){
     const ids=S.p.map(p=>p.id);
     g=S.g={gid:Date.now(),v:0,ids,hp:{},guns:{},items:{},turn:ids[0],log:'Game on.',hit:null};
     ids.forEach(i=>{g.hp[i]=5;g.guns[i]=load();g.items[i]=[item(),item()]});
-    peek=false;return cast();
+    peek=false;botPeek={};return cast();
   }
   if(!g||over())return;
   const cur=turn();
@@ -152,21 +224,23 @@ function view(){
   $('lobby').hidden=!!inGame;$('game').hidden=!inGame;
   if(!inGame){
     $('myid').textContent=code;
-    $('members').innerHTML=S.p.map((p,i)=>`<li>${i?'':'👑 '}${esc(p.n)} <small>${esc(p.id)}</small></li>`).join('');
+    $('members').innerHTML=S.p.map((p,i)=>`<li><span>${i?'':'👑 '}${isBot(p.id)?'🤖 ':''}${esc(p.n)} <small>${isBot(p.id)?'BOT':esc(p.id)}</small></span>${!host&&isBot(p.id)?`<button data-a="rmbot" data-x="${esc(p.id)}">Remove</button>`:''}</li>`).join('');
     $('found').innerHTML=found?`${esc(found.n)} found. <button data-a="join">Join their lobby</button>`:'';
-    $('play').innerHTML=host?'<p>Waiting for the host to start…</p><button data-a="leave">Leave lobby</button>':`<button data-a="new" ${S.p.length<2?'disabled':''}>Start game</button>`;
+    $('play').innerHTML=host
+      ?'<p>Waiting for the host to start…</p><button data-a="leave">Leave lobby</button>'
+      :`<button data-a="addbot" ${S.p.length>=4?'disabled':''}>🤖 Add bot</button><button data-a="new" ${S.p.length<2?'disabled':''}>Start game</button>`;
     return;
   }
   const left=g.ids.filter(alive),end=left.length<2,cur=turn(),mine=cur===code&&!end;
   const hearts=i=>g.hp[i]>0?'❤️'.repeat(Math.min(g.hp[i],8)):'out';
-  $('foes').innerHTML=g.ids.filter(i=>i!==code).map(i=>`<div class="${cur===i&&!end?'on':''}"><div class="av">${alive(i)?'🧑':'😵'}</div>${esc(nm(i))}<br>${hearts(i)}</div>`).join('');
+  $('foes').innerHTML=g.ids.filter(i=>i!==code).map(i=>`<div class="${cur===i&&!end?'on':''}"><div class="av">${alive(i)?(isBot(i)?'🤖':'🧑'):'😵'}</div>${esc(nm(i))}<br>${hearts(i)}</div>`).join('');
   $('log').textContent=end?(left.length?nm(left[0])+' wins!':'Game over'):`${g.log} ${mine?'Your turn.':nm(cur)+'’s turn.'}`;
   const gun=g.guns[code],red=gun.filter(Boolean).length;
   $('mine').innerHTML=`You: ${hearts(code)}<br>Your blaster: <b class="r">${red} red</b>, <b class="g">${gun.length-red} green</b>${peek?`<br>Next bullet: <b class="${gun[0]?'r">RED':'g">GREEN'}</b>`:''}`;
   let act='';
   if(mine)act=`<button data-a="shoot" data-x="${code}">Shoot myself</button>`+left.filter(i=>i!==code).map(i=>`<button class="r" data-a="shoot" data-x="${esc(i)}">Shoot ${esc(nm(i))}</button>`).join('')+'<br>';
   if(!end&&alive(code))act+=g.items[code].map((it,k)=>`<button data-a="use" data-x="${k}" ${mine?'':'disabled'}>${ITEMS[it]||''}</button>`).join('');
-  if(!end&&!host&&!mine)act+='<br><button data-a="force">Skip stuck player</button>';
+  if(!end&&!host&&!mine&&!isBot(cur))act+='<br><button data-a="force">Skip stuck player</button>';
   if(end)act=(host?'':'<button data-a="new">Play again</button>')+'<button data-a="back">Back to lobby</button>';
   $('act').innerHTML=act;
   const key=g.gid+'.'+g.v;
@@ -183,6 +257,8 @@ document.addEventListener('click',e=>{
   if(a==='enter'){name=$('name').value.trim();if(!name)return;if(!window.Peer)return say('Could not load. Check your internet and reload.');$('start').hidden=true;start()}
   else if(a==='find')find($('code').value.trim().toUpperCase());
   else if(a==='join'&&found){const c=found.c;found=null;leave();host=c;c.send({t:'join',n:name});view()}
+  else if(a==='addbot')addBot();
+  else if(a==='rmbot')removeBot(x);
   else if(a==='leave')leave();
   else if(a==='back'){hidden=S.g.gid;view()}
   else if(['new','force','shoot','use'].includes(a)){
