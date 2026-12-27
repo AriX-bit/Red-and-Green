@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Red or Green</title>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#130e1f;color:#f1ecff;font:500 16px "Chakra Petch",system-ui,sans-serif;text-align:center}
+main{max-width:440px;margin:auto;padding:12px}
+h1{margin:4px 0 10px}
+button,input{font:inherit;margin:4px;padding:10px 14px;border-radius:10px;border:2px solid #f1ecff;background:#261c3d;color:#f1ecff}
+button:disabled{opacity:.4}
+ul{list-style:none;padding:0}
+li{background:#261c3d;border-radius:10px;padding:10px;margin:6px 0}
+.id{font-size:34px;font-weight:700;letter-spacing:4px;user-select:all}
+.r{color:#ff6b70}.g{color:#4cd98f}
+#scene{position:relative;height:340px;border-radius:18px;overflow:hidden;background:radial-gradient(ellipse at 50% 20%,#543b82,#150e24 70%)}
+.table{position:absolute;inset:45% 0 0;background:linear-gradient(#245243,#37806a);clip-path:polygon(18% 0,82% 0,100% 100%,0 100%)}
+#foes{position:absolute;top:14px;left:0;right:0;display:flex;justify-content:space-around;font-size:13px}
+.av{font-size:60px;line-height:1.2}
+.on .av{filter:drop-shadow(0 0 12px #ffd84d)}
+#log{position:absolute;top:53%;left:14%;right:14%}
+.gun{position:absolute;bottom:0;left:50%;font-size:96px;line-height:1;transform:translateX(-50%) rotate(90deg)}
+#scene.red::after,#scene.green::after{content:"";position:absolute;inset:0;background:#e5484d99}
+#scene.green::after{background:#30a46c77}
+</style>
+</head>
+<body>
+<main>
+<h1>Red or Green</h1>
+<p id="status" role="status"></p>
+<section id="start"><input id="name" maxlength="10" placeholder="Your name" aria-label="Your name"><button data-a="enter">Enter</button></section>
+<section id="lobby" hidden>
+<div>Your user ID<div class="id" id="myid"></div></div>
+<h3>Find friends</h3>
+<input id="code" maxlength="6" placeholder="Friend’s ID" aria-label="Friend’s ID"><button data-a="find">Find</button>
+<div id="found"></div>
+<h3>Lobby (2–4 players)</h3>
+<ul id="members"></ul>
+<div id="play"></div>
+</section>
+<section id="game" hidden>
+<div id="scene"><div class="table"></div><div id="foes"></div><div id="log"></div><div class="gun">🔫</div></div>
+<p id="mine"></p>
+<div id="act"></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const PRE='redgreen-arix-';
+const ITEMS={drink:'🥤 Drink +1 life',glass:'🔍 See bullet',skip:'🔘 Pass turn'};
+const rnd=a=>a[Math.random()*a.length|0];
+const load=()=>[1,0,rnd([0,1]),rnd([0,1])].sort(()=>Math.random()-.5);
+const item=()=>rnd(Object.keys(ITEMS));
+let code;try{code=localStorage.getItem('rg-id')}catch{}
+if(!code){code=Math.random().toString(36).slice(2,8).toUpperCase();try{localStorage.setItem('rg-id',code)}catch{}}
+let peer,name='',host=null,conns={},S={p:[],g:null},found=null,peek=false,hidden=0,seen='';
+
+const say=t=>$('status').textContent=t;
+const me=()=>({id:code,n:name});
+const nm=i=>String(S.p.find(p=>p.id===i)?.n??'Player');
+const alive=i=>S.g.hp[i]>0&&S.p.some(p=>p.id===i);
+const next=from=>{const a=S.g.ids,at=a.indexOf(from);for(let k=1;k<=a.length;k++){const c=a[(at+k)%a.length];if(alive(c))return c}return from};
+const turn=()=>alive(S.g.turn)?S.g.turn:next(S.g.turn);
+const over=()=>S.g.ids.filter(alive).length<2;
+const idOf=c=>c.peer.slice(PRE.length);
+const cast=()=>{Object.values(conns).forEach(c=>c.send({t:'s',S}));view()};
+
+function start(){
+  say('Connecting…');
+  peer=new Peer(PRE+code);
+  peer.on('open',()=>{if(!S.p.length)S.p=[me()];$('start').hidden=true;say('');view()});
+  peer.on('connection',c=>{
+    c.on('data',d=>{
+      if(d.t==='find')c.send({t:'info',n:name,h:host?idOf(host):code});
+      if(d.t==='join'&&!host){
+        if(S.p.length>=4&&!conns[c.peer])return c.send({t:'full'});
+        conns[c.peer]=c;
+        S.p=S.p.filter(p=>p.id!==idOf(c)).concat({id:idOf(c),n:String(d.n).slice(0,10)});
+        cast();
+      }
+      if(d.t==='act'&&conns[c.peer]===c)apply(idOf(c),d);
+    });
+    c.on('close',()=>{if(conns[c.peer]!==c)return;delete conns[c.peer];S.p=S.p.filter(p=>p.id!==idOf(c));cast()});
+  });
+  peer.on('disconnected',()=>{if(!peer.destroyed)peer.reconnect()});
+  peer.on('error',e=>say(e.type==='peer-unavailable'?'No one with that ID is online.':e.type==='unavailable-id'?'Your ID is open in another tab. Close it and reload.':'Connection problem. Try Wi-Fi or reload.'));
+}
+
+function find(q){
+  if(q===code||q.length!==6)return say('Type your friend’s 6-letter ID.');
+  say('Searching…');
+  const c=peer.connect(PRE+q,{reliable:true});
+  c.on('open',()=>c.send({t:'find'}));
+  c.on('data',d=>{
+    if(d.t==='info'){
+      if(d.h===code)return say('That friend is already in your lobby.');
+      if(d.h!==q){c.close();return find(d.h)}
+      found={c,n:d.n};say('');view();
+    }
+    if(d.t==='full')say('That lobby is full.');
+    if(d.t==='s'&&host===c){S=d.S;view()}
+  });
+  c.on('close',()=>{if(host===c){leave();say('The host left.')}});
+}
+
+function leave(){
+  const old=host,guests=Object.values(conns);
+  host=null;conns={};S={p:[me()],g:null};peek=false;
+  old?.close();guests.forEach(c=>c.close());view();
+}
+
+function apply(from,o){
+  let g=S.g;
+  if(o.a==='new'){
+    if(from!==code||S.p.length<2)return;
+    const ids=S.p.map(p=>p.id);
+    g=S.g={gid:Date.now(),v:0,ids,hp:{},guns:{},items:{},turn:ids[0],log:'Game on.',hit:null};
+    ids.forEach(i=>{g.hp[i]=5;g.guns[i]=load();g.items[i]=[item(),item()]});
+    peek=false;return cast();
+  }
+  if(!g||over())return;
+  const cur=turn();
+  if(o.a==='force'){if(from===code){g.turn=next(cur);g.v++;g.hit=null;cast()}return}
+  if(from!==cur)return;
+  g.hit=null;
+  if(o.a==='shoot'){
+    if(!alive(o.x))return;
+    g.hit=g.guns[from].shift();
+    if(g.hit)g.hp[o.x]--;
+    g.log=`${nm(from)} shot ${o.x===from?'themselves':nm(o.x)}: ${g.hit?'RED, −1 life!':'green, click.'}`;
+    if(!g.guns[from].length){g.guns[from]=load();if(g.items[from].length<4)g.items[from].push(item());g.log+=' Reloaded.'}
+    g.turn=o.x===from&&!g.hit?from:next(from);
+  }else{
+    const [it]=g.items[from].splice(o.x,1);
+    if(!it)return;
+    g.turn=from;
+    if(it==='drink')g.hp[from]++;
+    if(it==='skip')g.turn=next(from);
+    g.log=`${nm(from)} used ${ITEMS[it]}.`;
+  }
+  g.v++;cast();
+}
+
+function view(){
+  if(!S.p.length)return;
+  const g=S.g,inGame=g&&g.ids.includes(code)&&hidden!==g.gid;
+  $('lobby').hidden=!!inGame;$('game').hidden=!inGame;
+  if(!inGame){
+    $('myid').textContent=code;
+    $('members').innerHTML=S.p.map((p,i)=>`<li>${i?'':'👑 '}${esc(p.n)} <small>${esc(p.id)}</small></li>`).join('');
+    $('found').innerHTML=found?`${esc(found.n)} found. <button data-a="join">Join their lobby</button>`:'';
+    $('play').innerHTML=host?'<p>Waiting for the host to start…</p><button data-a="leave">Leave lobby</button>':`<button data-a="new" ${S.p.length<2?'disabled':''}>Start game</button>`;
+    return;
+  }
+  const left=g.ids.filter(alive),end=left.length<2,cur=turn(),mine=cur===code&&!end;
+  const hearts=i=>g.hp[i]>0?'❤️'.repeat(Math.min(g.hp[i],8)):'out';
+  $('foes').innerHTML=g.ids.filter(i=>i!==code).map(i=>`<div class="${cur===i&&!end?'on':''}"><div class="av">${alive(i)?'🧑':'😵'}</div>${esc(nm(i))}<br>${hearts(i)}</div>`).join('');
+  $('log').textContent=end?(left.length?nm(left[0])+' wins!':'Game over'):`${g.log} ${mine?'Your turn.':nm(cur)+'’s turn.'}`;
+  const gun=g.guns[code],red=gun.filter(Boolean).length;
+  $('mine').innerHTML=`You: ${hearts(code)}<br>Your blaster: <b class="r">${red} red</b>, <b class="g">${gun.length-red} green</b>${peek?`<br>Next bullet: <b class="${gun[0]?'r">RED':'g">GREEN'}</b>`:''}`;
+  let act='';
+  if(mine)act=`<button data-a="shoot" data-x="${code}">Shoot myself</button>`+left.filter(i=>i!==code).map(i=>`<button class="r" data-a="shoot" data-x="${esc(i)}">Shoot ${esc(nm(i))}</button>`).join('')+'<br>';
+  if(!end&&alive(code))act+=g.items[code].map((it,k)=>`<button data-a="use" data-x="${k}" ${mine?'':'disabled'}>${ITEMS[it]||''}</button>`).join('');
+  if(!end&&!host&&!mine)act+='<br><button data-a="force">Skip stuck player</button>';
+  if(end)act=(host?'':'<button data-a="new">Play again</button>')+'<button data-a="back">Back to lobby</button>';
+  $('act').innerHTML=act;
+  const key=g.gid+'.'+g.v;
+  if(key!==seen){
+    seen=key;if(!g.v)peek=false;
+    $('scene').className=g.hit===1?'red':g.hit===0?'green':'';
+    setTimeout(()=>$('scene').className='',600);
+  }
+}
+
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const {a,x}=b.dataset;
+  if(a==='enter'){name=$('name').value.trim();if(!name)return;if(!window.Peer)return say('Could not load. Check your internet and reload.');$('start').hidden=true;start()}
+  else if(a==='find')find($('code').value.trim().toUpperCase());
+  else if(a==='join'&&found){const c=found.c;found=null;leave();host=c;c.send({t:'join',n:name});view()}
+  else if(a==='leave')leave();
+  else if(a==='back'){hidden=S.g.gid;view()}
+  else if(['new','force','shoot','use'].includes(a)){
+    if(a==='shoot')peek=false;
+    if(a==='use'&&S.g.items[code][x]==='glass')peek=true;
+    const o={t:'act',a,x:a==='use'?+x:x};
+    if(a==='shoot'||a==='use')$('act').innerHTML='';
+    if(host)host.send(o);else apply(code,o);
+  }
+});
+</script>
+</body>
+</html>
